@@ -3,47 +3,66 @@ import Anthropic from "@anthropic-ai/sdk";
 import "dotenv/config";
 import { createInterface } from "node:readline/promises";
 import { stdin, stdout } from "node:process";
+import { tools, runTool } from "./tools.js";
 
 const client = new Anthropic();
 
-const systemPrompt = `
-You are a job hunt assistant.
-Help freshers and junior developers in India
-find suitable software development jobs.
-`;
-
 const messages: Anthropic.MessageParam[] = [];
 
-async function chat(input: string): Promise<string> {
+async function chat(input: string) {
   messages.push({
     role: "user",
     content: input,
   });
 
-  const stream = client.messages.stream({
-    model: "claude-sonnet-4-5",
-    max_tokens: 1000,
-    system: systemPrompt,
-    messages,
-  });
+  while (true) {
+    const response = await client.messages.create({
+      model: "claude-sonnet-5-5",
+      max_tokens: 4000,
+      system: "You are a helpful job search assistant. Use available tools when needed.",
+      tools,
+      messages,
+    });
 
-  stream.on("text", (chunk) => {
-    stdout.write(chunk);
-  });
+    // Save Claude's response
+    messages.push({
+      role: "assistant",
+      content: response.content,
+    });
 
-  const response = await stream.finalMessage();
+    // If Claude doesn't need a tool, return its answer
+    if (response.stop_reason !== "tool_use") {
+      const answer = response.content
+        .filter((block) => block.type === "text")
+        .map((block) => block.text)
+        .join("");
 
-  const answer = response.content
-    .filter((block) => block.type === "text")
-    .map((block) => block.text)
-    .join("");
+      return answer;
+    }
 
-  messages.push({
-    role: "assistant",
-    content: answer,
-  });
+    // Execute requested tools
+    const toolResults: Anthropic.ToolResultBlockParam[] = [];
 
-  return answer;
+    for (const block of response.content) {
+      if (block.type !== "tool_use") continue;
+
+      console.log(`Using tool: ${block.name}`);
+
+      const result = await runTool(block.name);
+
+      toolResults.push({
+        type: "tool_result",
+        tool_use_id: block.id,
+        content: result,
+      });
+    }
+
+    // Send tool results back to Claude
+    messages.push({
+      role: "user",
+      content: toolResults,
+    });
+  }
 }
 
 const rl = createInterface({
@@ -54,15 +73,10 @@ const rl = createInterface({
 while (true) {
   const input = await rl.question("\nYou: ");
 
-  if (input.trim().toLowerCase() === "exit") {
-    break;
-  }
+  if (input.trim().toLowerCase() === "exit") break;
 
-  stdout.write("\nClaude: ");
-
-  await chat(input);
-
-  stdout.write("\n");
+  const answer = await chat(input);
+  console.log("\nClaude:", answer);
 }
 
 rl.close();
