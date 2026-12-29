@@ -13,26 +13,53 @@ export type ToolInput = {
   id?: number;
 };
 
-// Tools Claude can call
-export const tools: Anthropic.Tool[] = [
+// All available tools
+export const tools: Anthropic.ToolUnion[] = [
+  // Anthropic web search tool
+  {
+    type: "web_search_20250305",
+    name: "web_search",
+    max_uses: 5,
+    user_location: {
+      type: "approximate",
+      city: "Noida",
+      region: "Uttar Pradesh",
+      country: "IN",
+      timezone: "Asia/Kolkata",
+    },
+  },
+
+  // Anthropic web fetch tool
+  {
+    type: "web_fetch_20250910",
+    name: "web_fetch",
+    max_uses: 10,
+    citations: {
+      enabled: true,
+    },
+  },
+
+  // Read resume
   {
     name: "read_resume",
-    description: "Read the user's resume and get their profile details.",
+    description: "Read the user's resume and return their profile details.",
     input_schema: {
       type: "object",
       properties: {},
       required: [],
     },
   },
+
+  // Save job
   {
     name: "save_job",
-    description: "Save a job to the user's job tracker.",
+    description: "Save a relevant job listing to Supabase.",
     input_schema: {
       type: "object",
       properties: {
         title: {
           type: "string",
-          description: "Job title, like React Developer",
+          description: "Job title",
         },
         company: {
           type: "string",
@@ -44,46 +71,50 @@ export const tools: Anthropic.Tool[] = [
         },
         url: {
           type: "string",
-          description: "Link to the job, if available",
+          description: "Job application URL",
         },
         skills: {
           type: "array",
-          items: { type: "string" },
-          description: "Skills required for the job",
+          items: {
+            type: "string",
+          },
+          description: "Required skills",
         },
       },
       required: ["title", "company"],
     },
   },
+
+  // List jobs
   {
     name: "list_jobs",
-    description: "List saved jobs. Optionally filter jobs by status.",
+    description: "List saved jobs. Can filter by application status.",
     input_schema: {
       type: "object",
       properties: {
         status: {
           type: "string",
           enum: ["saved", "applied", "interview", "rejected"],
-          description: "Filter jobs by their current status",
         },
       },
       required: [],
     },
   },
+
+  // Update job status
   {
     name: "update_job_status",
-    description: "Update the status of a saved job using its ID.",
+    description: "Update the application status of a saved job.",
     input_schema: {
       type: "object",
       properties: {
         id: {
           type: "integer",
-          description: "ID of the job to update",
+          description: "Job ID",
         },
         status: {
           type: "string",
           enum: ["saved", "applied", "interview", "rejected"],
-          description: "New status of the job",
         },
       },
       required: ["id", "status"],
@@ -91,17 +122,25 @@ export const tools: Anthropic.Tool[] = [
   },
 ];
 
-// Execute the requested tool
+// Execute custom tools
 export async function runTool(
   name: string,
   input: ToolInput = {}
 ): Promise<string> {
+
+  // Read resume
   if (name === "read_resume") {
     const resume = await parseResume("./resume.pdf");
+
     return JSON.stringify(resume);
   }
 
+  // Save job
   if (name === "save_job") {
+    if (!input.title || !input.company) {
+      throw new Error("Job title and company are required.");
+    }
+
     const { data, error } = await supabase
       .from("jobs")
       .insert({
@@ -111,16 +150,21 @@ export async function runTool(
         url: input.url ?? null,
         skills: input.skills ?? [],
       })
-      .select("id")
+      .select()
       .single();
 
     if (error) {
-      throw new Error(`Could not save job: ${error.message}`);
+      throw new Error(`Failed to save job: ${error.message}`);
     }
 
-    return `Job saved successfully with ID ${data.id}`;
+    return JSON.stringify({
+      success: true,
+      message: "Job saved successfully",
+      job: data,
+    });
   }
 
+  // List jobs
   if (name === "list_jobs") {
     let query = supabase
       .from("jobs")
@@ -134,29 +178,41 @@ export async function runTool(
     const { data, error } = await query;
 
     if (error) {
-      throw new Error(`Could not list jobs: ${error.message}`);
+      throw new Error(`Failed to fetch jobs: ${error.message}`);
     }
 
     return JSON.stringify(data);
   }
 
+  // Update job status
   if (name === "update_job_status") {
+    if (!input.id || !input.status) {
+      throw new Error("Job ID and status are required.");
+    }
+
     const { data, error } = await supabase
       .from("jobs")
-      .update({ status: input.status })
-      .eq("id", input.id!)
-      .select("id")
+      .update({
+        status: input.status,
+        updated_at: new Date().toISOString(),
+      })
+      .eq("id", input.id)
+      .select()
       .maybeSingle();
 
     if (error) {
-      throw new Error(`Could not update job: ${error.message}`);
+      throw new Error(`Failed to update job: ${error.message}`);
     }
 
     if (!data) {
       throw new Error(`Job with ID ${input.id} was not found.`);
     }
 
-    return `Job ${data.id} is now updated to ${input.status}`;
+    return JSON.stringify({
+      success: true,
+      message: "Job status updated successfully",
+      job: data,
+    });
   }
 
   throw new Error(`Unknown tool: ${name}`);
