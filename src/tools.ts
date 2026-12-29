@@ -1,57 +1,34 @@
+
 import Anthropic from "@anthropic-ai/sdk";
+import { mkdir, writeFile } from "node:fs/promises";
+import path from "node:path";
+
 import { supabase } from "./db.js";
 import { parseResume } from "./resume.js";
-import { scoreJob } from "./match.js";
 
-export type ToolInput = {
+// Input type for custom tools
+export interface ToolInput {
+    id?: number | string;
+    job_id?: number;
     title?: string;
     company?: string;
     location?: string;
     url?: string;
     skills?: string[];
     status?: string;
-    id?: number;
-    job_id?: number;
-    requirements?: string;
-};
+    content?: string;
+}
 
-// All available tools
+// All tools available to Claude
 export const tools: Anthropic.ToolUnion[] = [
-    {
-        name: "score_job",
-        description:
-            "Compare a saved job with the user's resume. Call this after saving each job. Pass the saved job ID and its full job description, required skills, and experience requirements.",
-        input_schema: {
-            type: "object",
-            properties: {
-                job_id: {
-                    type: "number",
-                    description: "The ID returned by save_job.",
-                },
-                requirements: {
-                    type: "string",
-                    description:
-                        "The job description, required skills, and experience requirements.",
-                },
-            },
-            required: ["job_id", "requirements"],
-        },
-    },
-    // Anthropic web search tool
+    // --------------------------------
+    // Anthropic server-side tools
+    // --------------------------------
     {
         type: "web_search_20250305",
         name: "web_search",
         max_uses: 5,
-        user_location: {
-            type: "approximate",
-            city: "Noida",
-            region: "Uttar Pradesh",
-            country: "IN",
-            timezone: "Asia/Kolkata",
-        },
     },
-
-    // Anthropic web fetch tool
     {
         type: "web_fetch_20250910",
         name: "web_fetch",
@@ -61,21 +38,23 @@ export const tools: Anthropic.ToolUnion[] = [
         },
     },
 
-    // Read resume
+    // --------------------------------
+    // Custom tools
+    // --------------------------------
     {
         name: "read_resume",
-        description: "Read the user's resume and return their profile details.",
+        description:
+            "Read and extract information from the user's resume. Use this to understand their skills, experience, education and projects.",
         input_schema: {
             type: "object",
             properties: {},
             required: [],
         },
     },
-
-    // Save job
     {
         name: "save_job",
-        description: "Save a relevant job listing to Supabase.",
+        description:
+            "Save a relevant job opportunity to the Supabase jobs database.",
         input_schema: {
             type: "object",
             properties: {
@@ -100,64 +79,94 @@ export const tools: Anthropic.ToolUnion[] = [
                     items: {
                         type: "string",
                     },
-                    description: "Required skills",
+                    description: "Required skills for the job",
                 },
             },
             required: ["title", "company"],
         },
     },
-
-    // List jobs
     {
         name: "list_jobs",
-        description: "List saved jobs. Can filter by application status.",
+        description:
+            "Get saved jobs from the database. Optionally filter jobs by their status.",
         input_schema: {
             type: "object",
             properties: {
                 status: {
                     type: "string",
-                    enum: ["saved", "applied", "interview", "rejected"],
+                    description: "Filter jobs by status",
                 },
             },
             required: [],
         },
     },
-
-    // Update job status
     {
         name: "update_job_status",
-        description: "Update the application status of a saved job.",
+        description:
+            "Update the status of an existing saved job. Requires the job ID and new status.",
         input_schema: {
             type: "object",
             properties: {
                 id: {
-                    type: "integer",
-                    description: "Job ID",
+                    type: "number",
+                    description: "ID of the saved job",
                 },
                 status: {
                     type: "string",
-                    enum: ["saved", "applied", "interview", "rejected"],
+                    description:
+                        "New status, for example saved, applied, rejected or interview",
                 },
             },
             required: ["id", "status"],
         },
     },
+    {
+        name: "draft_application",
+        description:
+            "Create a job application draft using the user's actual resume details and the job requirements. Save the draft in Supabase and as a local Markdown file. Never submit the application.",
+        input_schema: {
+            type: "object",
+            properties: {
+                job_id: {
+                    type: "number",
+                    description: "ID of the saved job, if available",
+                },
+                title: {
+                    type: "string",
+                    description: "Job title",
+                },
+                company: {
+                    type: "string",
+                    description: "Company name",
+                },
+                content: {
+                    type: "string",
+                    description: "Complete application draft",
+                },
+            },
+            required: ["title", "company", "content"],
+        },
+    },
 ];
 
-// Execute custom tools
+// Execute custom tools requested by Claude
 export async function runTool(
     name: string,
     input: ToolInput = {}
 ): Promise<string> {
 
+    // --------------------------------
     // Read resume
+    // --------------------------------
     if (name === "read_resume") {
         const resume = await parseResume("./resume.pdf");
 
         return JSON.stringify(resume);
     }
 
+    // --------------------------------
     // Save job
+    // --------------------------------
     if (name === "save_job") {
         if (!input.title || !input.company) {
             throw new Error("Job title and company are required.");
@@ -186,15 +195,20 @@ export async function runTool(
         });
     }
 
+    // --------------------------------
     // List jobs
+    // --------------------------------
     if (name === "list_jobs") {
-        const { data, error } = await supabase
+        let query = supabase
             .from("jobs")
             .select("*")
-            .order("match_score", {
-                ascending: false,
-                nullsFirst: false,
-            });
+            .order("created_at", { ascending: false });
+
+        if (input.status) {
+            query = query.eq("status", input.status);
+        }
+
+        const { data, error } = await query;
 
         if (error) {
             throw new Error(`Failed to fetch jobs: ${error.message}`);
@@ -203,9 +217,11 @@ export async function runTool(
         return JSON.stringify(data);
     }
 
+    // --------------------------------
     // Update job status
+    // --------------------------------
     if (name === "update_job_status") {
-        if (!input.id || !input.status) {
+        if (input.id === undefined || !input.status) {
             throw new Error("Job ID and status are required.");
         }
 
@@ -234,74 +250,66 @@ export async function runTool(
         });
     }
 
-    // Score job
-    if (name === "score_job") {
-        if (!input.job_id || !input.requirements?.trim()) {
+    // --------------------------------
+    // Draft job application
+    // --------------------------------
+    if (name === "draft_application") {
+        if (!input.title || !input.company || !input.content) {
             throw new Error(
-                "Job ID and job requirements are required."
+                "Job title, company and application content are required."
             );
         }
 
-        // Get saved job
-        const { data: job, error: fetchError } = await supabase
-            .from("jobs")
-            .select("id, title, company")
-            .eq("id", input.job_id)
+        // Create a safe filename
+        const slug = `${input.company}-${input.title}`
+            .toLowerCase()
+            .replace(/[^a-z0-9]+/g, "-")
+            .replace(/^-|-$/g, "");
+
+        const fileName = `${slug}-${Date.now()}.md`;
+
+        const folderPath = path.resolve("applications");
+        const filePath = path.join(folderPath, fileName);
+
+        // Create local applications folder
+        await mkdir(folderPath, { recursive: true });
+
+        // Save draft in Supabase
+        const { data, error } = await supabase
+            .from("applications")
+            .insert({
+                job_id: input.job_id ?? null,
+                title: input.title,
+                company: input.company,
+                content: input.content,
+            })
+            .select()
             .single();
 
-        if (fetchError || !job) {
+        if (error) {
             throw new Error(
-                `Job with ID ${input.job_id} was not found.`
+                `Failed to save application: ${error.message}`
             );
         }
 
-        // Read candidate resume
-        const profile = await parseResume("./resume.pdf");
+        // Save draft locally as Markdown
+        const markdown = `# ${input.title} - ${input.company}
 
-        if (!profile) {
-            throw new Error("Resume profile not found.");
-        }
+${input.content}
+`;
 
-        // Compare resume with job requirements
-        const match = await scoreJob(
-            profile,
-            `
-            Job Title: ${job.title}
-            Company: ${job.company}
-
-            Job Requirements:
-            ${input.requirements}
-            `
-        );
-
-        // Update matching details in database
-        const { data: updatedJob, error: updateError } =
-            await supabase
-                .from("jobs")
-                .update({
-                    match_score: match.score,
-                    matching_skills: match.matching_skills,
-                    missing_skills: match.missing_skills,
-                    match_reason: match.reason,
-                    updated_at: new Date().toISOString(),
-                })
-                .eq("id", input.job_id)
-                .select()
-                .single();
-
-        if (updateError) {
-            throw new Error(
-                `Failed to save job score: ${updateError.message}`
-            );
-        }
+        await writeFile(filePath, markdown, "utf8");
 
         return JSON.stringify({
             success: true,
-            message: "Job scored successfully",
-            match,
-            job: updatedJob,
+            message: "Application draft created successfully.",
+            application: data,
+            filePath,
         });
     }
 
+    // --------------------------------
+    // Unknown tool
+    // --------------------------------
     throw new Error(`Unknown tool: ${name}`);
 }
