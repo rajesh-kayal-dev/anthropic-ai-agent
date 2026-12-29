@@ -1,10 +1,9 @@
 
 import Anthropic from "@anthropic-ai/sdk";
-import { mkdir, writeFile } from "node:fs/promises";
-import path from "node:path";
 
 import { supabase } from "./db.js";
 import { parseResume } from "./resume.js";
+import { writeDraft } from "./drafts.js";
 
 // Input type for custom tools
 export interface ToolInput {
@@ -21,9 +20,7 @@ export interface ToolInput {
 
 // All tools available to Claude
 export const tools: Anthropic.ToolUnion[] = [
-    // --------------------------------
     // Anthropic server-side tools
-    // --------------------------------
     {
         type: "web_search_20250305",
         name: "web_search",
@@ -38,13 +35,11 @@ export const tools: Anthropic.ToolUnion[] = [
         },
     },
 
-    // --------------------------------
     // Custom tools
-    // --------------------------------
     {
         name: "read_resume",
         description:
-            "Read and extract information from the user's resume. Use this to understand their skills, experience, education and projects.",
+            "Read the user's resume and extract skills, experience, education and projects.",
         input_schema: {
             type: "object",
             properties: {},
@@ -53,8 +48,7 @@ export const tools: Anthropic.ToolUnion[] = [
     },
     {
         name: "save_job",
-        description:
-            "Save a relevant job opportunity to the Supabase jobs database.",
+        description: "Save a relevant job opportunity in Supabase.",
         input_schema: {
             type: "object",
             properties: {
@@ -76,10 +70,8 @@ export const tools: Anthropic.ToolUnion[] = [
                 },
                 skills: {
                     type: "array",
-                    items: {
-                        type: "string",
-                    },
-                    description: "Required skills for the job",
+                    items: { type: "string" },
+                    description: "Required job skills",
                 },
             },
             required: ["title", "company"],
@@ -88,13 +80,13 @@ export const tools: Anthropic.ToolUnion[] = [
     {
         name: "list_jobs",
         description:
-            "Get saved jobs from the database. Optionally filter jobs by their status.",
+            "List saved jobs. You can optionally filter by status.",
         input_schema: {
             type: "object",
             properties: {
                 status: {
                     type: "string",
-                    description: "Filter jobs by status",
+                    description: "Job status filter",
                 },
             },
             required: [],
@@ -102,49 +94,36 @@ export const tools: Anthropic.ToolUnion[] = [
     },
     {
         name: "update_job_status",
-        description:
-            "Update the status of an existing saved job. Requires the job ID and new status.",
+        description: "Update the status of a saved job.",
         input_schema: {
             type: "object",
             properties: {
                 id: {
                     type: "number",
-                    description: "ID of the saved job",
+                    description: "Saved job ID",
                 },
                 status: {
                     type: "string",
-                    description:
-                        "New status, for example saved, applied, rejected or interview",
+                    description: "New job status",
                 },
             },
             required: ["id", "status"],
         },
     },
     {
-        name: "draft_application",
+        name: "draft_message",
         description:
-            "Create a job application draft using the user's actual resume details and the job requirements. Save the draft in Supabase and as a local Markdown file. Never submit the application.",
+            "Write a short job application message for a saved job using the user's resume and matching skills. Save the message in the job record.",
         input_schema: {
             type: "object",
             properties: {
                 job_id: {
                     type: "number",
-                    description: "ID of the saved job, if available",
-                },
-                title: {
-                    type: "string",
-                    description: "Job title",
-                },
-                company: {
-                    type: "string",
-                    description: "Company name",
-                },
-                content: {
-                    type: "string",
-                    description: "Complete application draft",
+                    description:
+                        "The ID of the saved job for which the application message should be written.",
                 },
             },
-            required: ["title", "company", "content"],
+            required: ["job_id"],
         },
     },
 ];
@@ -155,18 +134,14 @@ export async function runTool(
     input: ToolInput = {}
 ): Promise<string> {
 
-    // --------------------------------
     // Read resume
-    // --------------------------------
     if (name === "read_resume") {
         const resume = await parseResume("./resume.pdf");
 
         return JSON.stringify(resume);
     }
 
-    // --------------------------------
     // Save job
-    // --------------------------------
     if (name === "save_job") {
         if (!input.title || !input.company) {
             throw new Error("Job title and company are required.");
@@ -190,14 +165,12 @@ export async function runTool(
 
         return JSON.stringify({
             success: true,
-            message: "Job saved successfully",
+            message: "Job saved successfully.",
             job: data,
         });
     }
 
-    // --------------------------------
     // List jobs
-    // --------------------------------
     if (name === "list_jobs") {
         let query = supabase
             .from("jobs")
@@ -217,9 +190,7 @@ export async function runTool(
         return JSON.stringify(data);
     }
 
-    // --------------------------------
     // Update job status
-    // --------------------------------
     if (name === "update_job_status") {
         if (input.id === undefined || !input.status) {
             throw new Error("Job ID and status are required.");
@@ -245,71 +216,71 @@ export async function runTool(
 
         return JSON.stringify({
             success: true,
-            message: "Job status updated successfully",
+            message: "Job status updated successfully.",
             job: data,
         });
     }
 
-    // --------------------------------
-    // Draft job application
-    // --------------------------------
-    if (name === "draft_application") {
-        if (!input.title || !input.company || !input.content) {
-            throw new Error(
-                "Job title, company and application content are required."
-            );
+    // Draft application message
+    if (name === "draft_message") {
+        if (input.job_id === undefined) {
+            throw new Error("Job ID is required.");
         }
 
-        // Create a safe filename
-        const slug = `${input.company}-${input.title}`
-            .toLowerCase()
-            .replace(/[^a-z0-9]+/g, "-")
-            .replace(/^-|-$/g, "");
-
-        const fileName = `${slug}-${Date.now()}.md`;
-
-        const folderPath = path.resolve("applications");
-        const filePath = path.join(folderPath, fileName);
-
-        // Create local applications folder
-        await mkdir(folderPath, { recursive: true });
-
-        // Save draft in Supabase
-        const { data, error } = await supabase
-            .from("applications")
-            .insert({
-                job_id: input.job_id ?? null,
-                title: input.title,
-                company: input.company,
-                content: input.content,
-            })
-            .select()
+        // 1. Fetch the selected job
+        const { data: job, error: jobError } = await supabase
+            .from("jobs")
+            .select("*")
+            .eq("id", input.job_id)
             .single();
 
-        if (error) {
+        if (jobError || !job) {
             throw new Error(
-                `Failed to save application: ${error.message}`
+                `Job with ID ${input.job_id} was not found.`
             );
         }
 
-        // Save draft locally as Markdown
-        const markdown = `# ${input.title} - ${input.company}
+        // 2. Read candidate profile from resume
+        const profile = await parseResume("./resume.pdf");
 
-${input.content}
-`;
+        if (!profile) {
+            throw new Error("Candidate profile not found.");
+        }
 
-        await writeFile(filePath, markdown, "utf8");
+        // 3. Generate application message
+        const draft = await writeDraft(profile, {
+            title: job.title,
+            company: job.company,
+            location: job.location,
+            skills: job.skills ?? [],
+            matching_skills: job.matching_skills ?? [],
+            missing_skills: job.missing_skills ?? [],
+        });
+
+        // 4. Save draft in the jobs table
+        const { data: updatedJob, error: updateError } =
+            await supabase
+                .from("jobs")
+                .update({ draft })
+                .eq("id", input.job_id)
+                .select()
+                .single();
+
+        if (updateError) {
+            throw new Error(
+                `Could not save the job draft: ${updateError.message}`
+            );
+        }
 
         return JSON.stringify({
             success: true,
-            message: "Application draft created successfully.",
-            application: data,
-            filePath,
+            message: "Application message generated and saved.",
+            job_id: input.job_id,
+            company: job.company,
+            draft: updatedJob.draft,
         });
     }
 
-    // --------------------------------
     // Unknown tool
-    // --------------------------------
     throw new Error(`Unknown tool: ${name}`);
 }
